@@ -12,13 +12,16 @@ import {
 
 const env = import.meta.env;
 
+// Projet Firebase "GO Finance" (compte bodynatif@gmail.com).
+// Ces valeurs ne sont pas secrètes : la sécurité repose sur les règles Firestore.
+// Elles peuvent être remplacées par les variables VITE_FIREBASE_* (ex. projet de test).
 const firebaseConfig = {
-  apiKey: env.VITE_FIREBASE_API_KEY,
-  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN,
-  projectId: env.VITE_FIREBASE_PROJECT_ID,
-  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET,
-  messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID,
-  appId: env.VITE_FIREBASE_APP_ID,
+  apiKey: env.VITE_FIREBASE_API_KEY || "AIzaSyD7khyPmSWEX_n_LQePzxxhMieegss0_vU",
+  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN || "go-finance-fc9f0.firebaseapp.com",
+  projectId: env.VITE_FIREBASE_PROJECT_ID || "go-finance-fc9f0",
+  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || "go-finance-fc9f0.firebasestorage.app",
+  messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID || "168899584879",
+  appId: env.VITE_FIREBASE_APP_ID || "1:168899584879:web:01f41347842a8cc7097e9a",
 };
 
 export const isFirebaseConfigured = Boolean(
