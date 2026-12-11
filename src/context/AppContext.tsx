@@ -1,4 +1,4 @@
-import React, { createContext, useState, useEffect, useMemo, useContext } from "react";
+import React, { createContext, useState, useEffect, useMemo, useContext, useRef } from "react";
 import {
   Transaction,
   Rule,
@@ -33,6 +33,10 @@ import {
   sGet,
   sSet,
   sDel,
+  setCloudUser,
+  pullFromCloud,
+  flushPendingWrites,
+  clearLocalAppData,
   uid,
   applyRules,
   mergeTxs,
@@ -55,7 +59,6 @@ import {
   DEFAULT_SEED_BALANCE_SHEET,
   DEFAULT_STRUCTURES,
   DEFAULT_USER_ACCOUNT,
-  DEFAULT_PASSWORD_THOMAS,
   normalizeCategory,
   INITIAL_2026_BANK_STATEMENTS,
   INITIAL_2026_FEC_DOCUMENT,
@@ -65,6 +68,17 @@ import {
   DEFAULT_SPORTIGO_PAYMENTS,
 } from "../data";
 import { loadXlsxLib } from "../parsers";
+import { auth, googleProvider, isFirebaseConfigured, authErrorMessage } from "../firebase";
+import {
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  sendPasswordResetEmail,
+  updateProfile as updateAuthProfile,
+  type User as FirebaseUser,
+} from "firebase/auth";
 
 export interface AppContextType {
   // Multi-structure & organizations
@@ -79,6 +93,8 @@ export interface AppContextType {
   // User accounts & roles
   currentUser: UserAccount | null;
   isAuthenticated: boolean;
+  authLoading: boolean;
+  isCloudSync: boolean;
   currentRole: UserRole;
   login: (email: string, password?: string) => Promise<boolean>;
   register: (email: string, name: string, password?: string, structureData?: Partial<Structure>) => Promise<boolean>;
@@ -327,6 +343,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // Authentication & account state - starts at null to display dedicated LoginPage before entry
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(isFirebaseConfigured);
+  const authSyncRef = useRef<{ uid: string; promise: Promise<void> } | null>(null);
   const [showAuthModal, setShowAuthModal] = useState<boolean>(false);
   const [showOnboardingModal, setShowOnboardingModal] = useState<boolean>(false);
 
@@ -726,9 +744,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     ]);
   }
 
-  // Initial app load
-  useEffect(() => {
-    async function init() {
+  // Chargement des structures + données depuis le stockage (local, alimenté par Firestore si connecté)
+  async function bootstrapFromStorage() {
       try {
         const [savedStructures, savedActiveId, savedUser, savedTheme] = await Promise.all([
           sGet(GLOBAL_STORAGE_KEYS.STRUCTURES),
@@ -768,11 +785,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setActiveStructureId(activeId);
         await sSet(GLOBAL_STORAGE_KEYS.ACTIVE_STRUCTURE_ID, activeId);
 
-        // Session check: If user was previously logged in during session, restore it; otherwise display LoginPage
-        if (savedUser && savedUser.email) {
-          setCurrentUser(savedUser);
-        } else {
-          setCurrentUser(null);
+        // Session check (mode local uniquement) : en mode Firebase, la session vient de Firebase Auth
+        if (!isFirebaseConfigured) {
+          if (savedUser && savedUser.email) {
+            setCurrentUser(savedUser);
+          } else {
+            setCurrentUser(null);
+          }
         }
 
         if (savedTheme) setThemeState(savedTheme);
@@ -781,8 +800,37 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       } catch (err) {
         console.error("Initialization error:", err);
       }
+  }
+
+  // Initial app load
+  useEffect(() => {
+    if (!isFirebaseConfigured || !auth) {
+      bootstrapFromStorage();
+      return;
     }
-    init();
+    // Mode Firebase : la session et les données suivent l'utilisateur connecté
+    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+      const run = async () => {
+        if (fbUser) {
+          setCloudUser(fbUser.uid);
+          try {
+            const { migrated } = await pullFromCloud(fbUser.uid);
+            if (migrated > 0) toast("Vos données locales ont été sauvegardées dans le cloud.");
+          } catch (e) {
+            console.warn("[GO Finance] Lecture Firestore impossible, utilisation du cache local.", e);
+          }
+          await bootstrapFromStorage();
+          setCurrentUser(mapFirebaseUser(fbUser));
+        } else {
+          setCloudUser(null);
+          setCurrentUser(null);
+        }
+        setAuthLoading(false);
+      };
+      const promise = run();
+      authSyncRef.current = fbUser ? { uid: fbUser.uid, promise } : null;
+    });
+    return unsubscribe;
   }, []);
 
   // Automatic permanent persistence for categories and subcategories
@@ -921,17 +969,50 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   // User account methods
+  function mapFirebaseUser(u: FirebaseUser, nameOverride?: string): UserAccount {
+    return {
+      id: u.uid,
+      email: (u.email || "").toLowerCase(),
+      name: nameOverride || u.displayName || (u.email ? u.email.split("@")[0] : "Utilisateur"),
+      avatarUrl: u.photoURL || undefined,
+      createdAt: u.metadata.creationTime
+        ? new Date(u.metadata.creationTime).toISOString()
+        : new Date().toISOString(),
+    };
+  }
+
+  // Attend que la synchro Firestore déclenchée par onAuthStateChanged soit terminée
+  async function waitForAuthSync(uidToWait: string) {
+    for (let i = 0; i < 100; i++) {
+      if (authSyncRef.current?.uid === uidToWait) {
+        await authSyncRef.current.promise;
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+
   async function login(email: string, password?: string): Promise<boolean> {
     const cleanEmail = email.trim().toLowerCase();
-    const isThomas = cleanEmail === "thomas@natif-body.fr";
-    if (isThomas && password && password !== DEFAULT_PASSWORD_THOMAS) {
-      toast("Mot de passe incorrect.");
-      return false;
+
+    if (isFirebaseConfigured && auth) {
+      try {
+        const cred = await signInWithEmailAndPassword(auth, cleanEmail, password || "");
+        await waitForAuthSync(cred.user.uid);
+        setShowAuthModal(false);
+        toast(`Bienvenue ${cred.user.displayName || cleanEmail.split("@")[0]} !`);
+        return true;
+      } catch (err) {
+        toast(authErrorMessage(err));
+        return false;
+      }
     }
+
+    // Mode local (sans Firebase) : session simulée, aucune vérification de mot de passe
     const user: UserAccount = {
-      id: isThomas ? "usr_thomas" : `usr_${Date.now()}`,
+      id: `usr_${cleanEmail}`,
       email: cleanEmail,
-      name: isThomas ? "Thomas" : email.split("@")[0],
+      name: email.split("@")[0],
       createdAt: new Date().toISOString(),
     };
     setShowAuthModal(false);
@@ -947,15 +1028,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     password?: string,
     structureData?: Partial<Structure>
   ): Promise<boolean> {
-    const user: UserAccount = {
-      id: `usr_${Date.now()}`,
-      email,
-      name,
-      createdAt: new Date().toISOString(),
-    };
+    let user: UserAccount;
+
+    if (isFirebaseConfigured && auth) {
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, email.trim().toLowerCase(), password || "");
+        await updateAuthProfile(cred.user, { displayName: name });
+        await waitForAuthSync(cred.user.uid);
+        user = mapFirebaseUser(cred.user, name);
+      } catch (err) {
+        toast(authErrorMessage(err));
+        return false;
+      }
+    } else {
+      user = {
+        id: `usr_${Date.now()}`,
+        email,
+        name,
+        createdAt: new Date().toISOString(),
+      };
+      await sSet(GLOBAL_STORAGE_KEYS.CURRENT_USER, user);
+    }
     setShowAuthModal(false);
     setCurrentUser(user);
-    await sSet(GLOBAL_STORAGE_KEYS.CURRENT_USER, user);
 
     if (structureData?.nom) {
       await createStructure({
@@ -975,7 +1070,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return true;
   }
 
-  function logout() {
+  async function logout() {
+    if (isFirebaseConfigured && auth) {
+      await flushPendingWrites();
+      setCloudUser(null);
+      await signOut(auth);
+      clearLocalAppData();
+    }
     setCurrentUser(null);
     sDel(GLOBAL_STORAGE_KEYS.CURRENT_USER);
     setShowAuthModal(false);
@@ -983,11 +1084,36 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function loginWithGoogle(): Promise<boolean> {
-    return login("bodynatif@gmail.com");
+    if (!isFirebaseConfigured || !auth) {
+      toast("Connexion Google indisponible : Firebase n'est pas configuré.");
+      return false;
+    }
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      await waitForAuthSync(cred.user.uid);
+      setShowAuthModal(false);
+      toast(`Bienvenue ${cred.user.displayName || ""} !`);
+      return true;
+    } catch (err) {
+      toast(authErrorMessage(err));
+      return false;
+    }
   }
 
   async function resetPassword(email: string): Promise<boolean> {
-    toast(`Lien de réinitialisation envoyé à ${email}`);
+    if (isFirebaseConfigured && auth) {
+      try {
+        await sendPasswordResetEmail(auth, email.trim().toLowerCase());
+      } catch (err) {
+        const code = (err as { code?: string })?.code;
+        // On ne révèle pas si le compte existe
+        if (code !== "auth/user-not-found") {
+          toast(authErrorMessage(err));
+          return false;
+        }
+      }
+    }
+    toast(`Si un compte existe, un lien de réinitialisation a été envoyé à ${email}`);
     return true;
   }
 
@@ -2779,6 +2905,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         deleteStructure,
         currentUser,
         isAuthenticated: !!currentUser,
+        authLoading,
+        isCloudSync: isFirebaseConfigured && !!currentUser,
         currentRole,
         login,
         register,

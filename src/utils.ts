@@ -10,6 +10,15 @@ import {
   RevenueStatistics,
 } from "./types";
 import { CLUB_RULES_AUTO, AUTO_RULES, normalizeCategory, normalizeSubCategory, MASTER_CATEGORIES } from "./data";
+import { db } from "./firebase";
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  writeBatch,
+  serverTimestamp,
+} from "firebase/firestore";
 
 export function uid() {
   return Math.random().toString(36).substring(2, 11) + Date.now().toString(36);
@@ -745,7 +754,160 @@ export function dlFile(content: string, name: string, type: string) {
   URL.revokeObjectURL(url);
 }
 
-// STORAGE HELPERS with reliable synchronous localStorage + window.storage dual persistence
+// STORAGE HELPERS — localStorage (cache local, synchrone) + Firestore (cloud, par utilisateur)
+// Quand un utilisateur Firebase est connecté, chaque clé "gofin_*" est aussi
+// enregistrée dans Firestore sous users/{uid}/kv/{clé}. Les valeurs volumineuses
+// sont découpées en plusieurs documents (limite Firestore : 1 Mo par document).
+
+const LOCAL_ONLY_KEYS = new Set(["gofin_current_user_v4"]);
+const CHUNK_SIZE = 200_000; // caractères (≈ < 1 Mo même en UTF-8 multi-octets)
+const PART_SEP = "~p";
+const WRITE_DEBOUNCE_MS = 400;
+
+let cloudUid: string | null = null;
+const pendingWrites = new Map<string, ReturnType<typeof setTimeout>>();
+
+function cloudEnabledFor(k: string) {
+  return !!(db && cloudUid && k.startsWith("gofin_") && !LOCAL_ONLY_KEYS.has(k));
+}
+function docIdFor(k: string) {
+  return encodeURIComponent(k);
+}
+
+/** Active / désactive la synchro cloud pour un utilisateur Firebase. */
+export function setCloudUser(uid: string | null) {
+  if (uid !== cloudUid) flushPendingWrites();
+  cloudUid = uid;
+}
+
+async function writeCloud(uid: string, k: string, jsonStr: string | null) {
+  if (!db) return;
+  const kv = collection(db, "users", uid, "kv");
+  const id = docIdFor(k);
+  const mainRef = doc(kv, id);
+  const prev = await getDoc(mainRef).catch(() => null);
+  const prevChunks: number = (prev?.exists() && (prev.data() as any).chunks) || 1;
+
+  const batch = writeBatch(db);
+  if (jsonStr === null) {
+    batch.delete(mainRef);
+    for (let i = 1; i < prevChunks; i++) batch.delete(doc(kv, `${id}${PART_SEP}${i}`));
+  } else {
+    const parts: string[] = [];
+    for (let i = 0; i < jsonStr.length; i += CHUNK_SIZE) parts.push(jsonStr.slice(i, i + CHUNK_SIZE));
+    if (parts.length === 0) parts.push("");
+    batch.set(mainRef, { key: k, chunks: parts.length, v: parts[0], updatedAt: serverTimestamp() });
+    for (let i = 1; i < parts.length; i++) {
+      batch.set(doc(kv, `${id}${PART_SEP}${i}`), { key: k, part: i, v: parts[i] });
+    }
+    for (let i = parts.length; i < prevChunks; i++) batch.delete(doc(kv, `${id}${PART_SEP}${i}`));
+  }
+  await batch.commit();
+}
+
+function scheduleCloudWrite(k: string) {
+  const uid = cloudUid;
+  if (!uid) return;
+  const existing = pendingWrites.get(k);
+  if (existing) clearTimeout(existing);
+  pendingWrites.set(
+    k,
+    setTimeout(() => {
+      pendingWrites.delete(k);
+      writeCloud(uid, k, localStorage.getItem(k)).catch((e) =>
+        console.warn("[GO Finance] Synchro Firestore échouée pour", k, e)
+      );
+    }, WRITE_DEBOUNCE_MS)
+  );
+}
+
+/** Envoie immédiatement les écritures en attente (changement d'utilisateur, onglet masqué). */
+export function flushPendingWrites(): Promise<void> {
+  const uid = cloudUid;
+  if (!uid) return Promise.resolve();
+  const jobs: Promise<void>[] = [];
+  pendingWrites.forEach((t, k) => {
+    clearTimeout(t);
+    jobs.push(writeCloud(uid, k, localStorage.getItem(k)).catch(() => {}));
+  });
+  pendingWrites.clear();
+  return Promise.all(jobs).then(() => undefined);
+}
+
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushPendingWrites();
+  });
+}
+
+/**
+ * Récupère toutes les données de l'utilisateur depuis Firestore vers le localStorage.
+ * Si le compte cloud est vide, les données locales existantes y sont migrées.
+ */
+export async function pullFromCloud(uid: string): Promise<{ pulled: number; migrated: number }> {
+  if (!db) return { pulled: 0, migrated: 0 };
+  const snap = await getDocs(collection(db, "users", uid, "kv"));
+
+  if (snap.empty) {
+    let migrated = 0;
+    const keys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith("gofin_") && !LOCAL_ONLY_KEYS.has(k)) keys.push(k);
+    }
+    for (const k of keys) {
+      await writeCloud(uid, k, localStorage.getItem(k));
+      migrated++;
+    }
+    return { pulled: 0, migrated };
+  }
+
+  const mains = new Map<string, { chunks: number; v: string }>();
+  const parts = new Map<string, string[]>();
+  snap.forEach((d) => {
+    const data = d.data() as any;
+    if (typeof data.part === "number") {
+      const arr = parts.get(data.key) || [];
+      arr[data.part] = data.v;
+      parts.set(data.key, arr);
+    } else {
+      mains.set(data.key, { chunks: data.chunks || 1, v: data.v ?? "" });
+    }
+  });
+
+  // Le cloud fait foi : on remplace les clés gofin_ locales (hors clés locales).
+  const toRemove: string[] = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (k && k.startsWith("gofin_") && !LOCAL_ONLY_KEYS.has(k) && !mains.has(k)) toRemove.push(k);
+  }
+  toRemove.forEach((k) => localStorage.removeItem(k));
+
+  let pulled = 0;
+  mains.forEach((m, k) => {
+    const extra = parts.get(k) || [];
+    let full = m.v;
+    for (let i = 1; i < m.chunks; i++) full += extra[i] ?? "";
+    try {
+      localStorage.setItem(k, full);
+      pulled++;
+    } catch (e) {
+      console.warn("[GO Finance] Impossible d'écrire en local :", k, e);
+    }
+  });
+  return { pulled, migrated: 0 };
+}
+
+/** Vide les données GO Finance locales (à la déconnexion, pour ne pas les laisser au suivant). */
+export function clearLocalAppData() {
+  const keys: string[] = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (k && k.startsWith("gofin_")) keys.push(k);
+  }
+  keys.forEach((k) => localStorage.removeItem(k));
+}
+
 export async function sGet(k: string) {
   try {
     const v = localStorage.getItem(k);
@@ -770,6 +932,7 @@ export async function sSet(k: string, v: any) {
   try {
     const jsonStr = JSON.stringify(v);
     localStorage.setItem(k, jsonStr);
+    if (cloudEnabledFor(k)) scheduleCloudWrite(k);
     if ((window as any).storage?.set) {
       await (window as any).storage.set(k, jsonStr);
     }
@@ -781,6 +944,7 @@ export async function sSet(k: string, v: any) {
 export async function sDel(k: string) {
   try {
     localStorage.removeItem(k);
+    if (cloudEnabledFor(k)) scheduleCloudWrite(k);
     if ((window as any).storage?.delete) {
       await (window as any).storage.delete(k);
     }

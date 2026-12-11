@@ -62,7 +62,18 @@ function MainApp() {
 import LoginPage from "./components/LoginPage";
 
 function AppRoot() {
-  const { currentUser } = useAppContext();
+  const { currentUser, authLoading } = useAppContext();
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
+        <div className="flex flex-col items-center gap-3 text-slate-500 text-sm font-semibold">
+          <div className="w-10 h-10 rounded-full border-4 border-indigo-200 border-t-indigo-600 animate-spin" />
+          Synchronisation de vos données…
+        </div>
+      </div>
+    );
+  }
 
   if (!currentUser) {
     return <LoginPage />;

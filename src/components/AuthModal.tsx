@@ -25,10 +25,10 @@ export default function AuthModal() {
   } = useAppContext();
 
   const [tab, setTab] = useState<"login" | "register" | "forgot">("login");
-  const [email, setEmail] = useState("thomas@natif-body.fr");
-  const [password, setPassword] = useState("Gotenks6695!");
-  const [name, setName] = useState("Thomas");
-  const [structureName, setStructureName] = useState("Natif Body");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [name, setName] = useState("");
+  const [structureName, setStructureName] = useState("");
   const [structureType, setStructureType] = useState<"societe" | "association" | "independant">("societe");
   const [isLoading, setIsLoading] = useState(false);
   const [forgotSent, setForgotSent] = useState(false);

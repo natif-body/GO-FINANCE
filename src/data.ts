@@ -24,7 +24,6 @@ export const DEFAULT_USER_ACCOUNT: UserAccount = {
   createdAt: "2024-01-01",
 };
 
-export const DEFAULT_PASSWORD_THOMAS = "Gotenks6695!";
 
 export const DEFAULT_STRUCTURES: Structure[] = [
   {
