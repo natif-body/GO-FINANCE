@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>GO Finance - Pilotage financier moderne & multi-entreprises</title>
+    <meta name="description" content="Cockpit financier haut de gamme pour sociétés, associations et indépendants. Comprenez votre trésorerie et votre rentabilité en quelques secondes." />
+    <meta property="og:title" content="GO Finance - Pilotage financier moderne & multi-entreprises" />
+    <meta property="og:description" content="Cockpit financier haut de gamme pour sociétés, associations et indépendants. Comprenez votre trésorerie et votre rentabilité en quelques secondes." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <script>
+      (function() {
+        // 1. Intercept Vite HMR WebSocket in preview iframe so it never throws close/opened errors
+        try {
+          var OriginalWS = window.WebSocket;
+          if (OriginalWS) {
+            window.WebSocket = function(url, protocols) {
+              var sUrl = String(url || '');
+              if (sUrl.indexOf('vite') !== -1 || sUrl.indexOf('token=') !== -1 || sUrl.indexOf('hmr') !== -1) {
+                var dummy = {
+                  readyState: 1,
+                  send: function() {},
+                  close: function() {},
+                  addEventListener: function(event, handler) {
+                    if (event === 'open') setTimeout(function() { handler({ type: 'open' }); }, 0);
+                  },
+                  removeEventListener: function() {},
+                  dispatchEvent: function() { return true; },
+                  onopen: null,
+                  onclose: null,
+                  onerror: null,
+                  onmessage: null
+                };
+                setTimeout(function() {
+                  if (typeof dummy.onopen === 'function') dummy.onopen({ type: 'open' });
+                }, 0);
+                return dummy;
+              }
+              return new OriginalWS(url, protocols);
+            };
+            window.WebSocket.prototype = OriginalWS.prototype;
+            window.WebSocket.CONNECTING = 0;
+            window.WebSocket.OPEN = 1;
+            window.WebSocket.CLOSING = 2;
+            window.WebSocket.CLOSED = 3;
+          }
+        } catch (_) {}
+
+        // 2. Global capture-phase error suppressor for @vite/client
+        function isViteClientErr(e) {
+          if (!e) return false;
+          var str = (e.message || '') + ' ' + (e.filename || '') + ' ' + (e.error ? (e.error.stack || '') : '');
+          return str.indexOf('@vite/client') !== -1 || str.indexOf('WebSocket') !== -1 || str.indexOf('ws') !== -1;
+        }
+
+        window.addEventListener('error', function(e) {
+          if (isViteClientErr(e)) {
+            e.preventDefault();
+            if (e.stopPropagation) e.stopPropagation();
+            if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+            return true;
+          }
+        }, true);
+
+        window.addEventListener('unhandledrejection', function(e) {
+          var reason = e ? (e.reason || {}) : {};
+          var str = (reason.message || '') + ' ' + (reason.stack || '') + ' ' + String(reason);
+          if (str.indexOf('@vite/client') !== -1 || str.indexOf('WebSocket') !== -1) {
+            e.preventDefault();
+            if (e.stopPropagation) e.stopPropagation();
+            if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+          }
+        }, true);
+
+        var prevOnError = window.onerror;
+        window.onerror = function(msg, url, line, col, error) {
+          var s = String(msg || '') + ' ' + String(url || '') + ' ' + (error ? String(error.stack || '') : '');
+          if (s.indexOf('@vite/client') !== -1 || s.indexOf('WebSocket') !== -1) {
+            return true;
+          }
+          if (typeof prevOnError === 'function') {
+            return prevOnError.apply(this, arguments);
+          }
+        };
+      })();
+    </script>
+  </head>
+  <body class="bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 antialiased selection:bg-indigo-500 selection:text-white">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

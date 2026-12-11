@@ -1,0 +1,8 @@
+{
+  "name": "GO Finance",
+  "description": "Outil de pilotage financier et de trésorerie simple, rapide et intuitif pour dirigeants d'entreprises, indépendants et structures.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
